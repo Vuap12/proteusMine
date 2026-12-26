@@ -373,18 +373,31 @@ def evaluate_plddt_confound_and_powered_floor(
     else:
         plddt_dh = {"n_divergent": int(len(div_p)), "n_homolog": 0}
 
-    # Seed-1729 PCG64 histogram-matched pLDDT re-screen on [0.70, 1.00]
+    # Seed-1729 PCG64 histogram-matched pLDDT re-screen on shared support [0.70, 1.00]
     rng = make_pcg64_rng(seed)
     bins = np.linspace(0.70, 1.00, 7)
-    base_hist, _ = np.histogram(np.clip(base_p, 0.70, 0.9999), bins=bins)
-    base_frac = base_hist / max(int(np.sum(base_hist)), 1)
-    div_bins = np.clip(np.digitize(div_p, bins) - 1, 0, len(bins) - 2)
+    base_elig = base_p >= 0.70
+    div_elig = div_p >= 0.70
+    base_hist, _ = np.histogram(np.minimum(base_p[base_elig], 1.00), bins=bins)
+    div_bins = np.full(len(div_p), -1, dtype=np.int64)
+    div_bins[div_elig] = np.clip(np.digitize(div_p[div_elig], bins) - 1, 0, len(bins) - 2)
+    div_hist = np.asarray(
+        [int(np.sum(div_bins == b_idx)) for b_idx in range(len(bins) - 1)],
+        dtype=np.int64,
+    )
+    overlap_mask = (base_hist > 0) & (div_hist > 0)
+    base_overlap_hist = np.where(overlap_mask, base_hist, 0)
+    base_overlap_total = int(np.sum(base_overlap_hist))
+    base_frac = (
+        base_overlap_hist / base_overlap_total
+        if base_overlap_total > 0
+        else np.zeros_like(base_hist, dtype=np.float64)
+    )
 
     caps: list[float] = []
     for b_idx in range(len(bins) - 1):
-        avail = int(np.sum(div_bins == b_idx))
         if base_frac[b_idx] > 0:
-            caps.append(avail / base_frac[b_idx])
+            caps.append(int(div_hist[b_idx]) / float(base_frac[b_idx]))
     target_n = int(min(caps)) if caps else 0
 
     matched_indices: list[int] = []
@@ -396,13 +409,28 @@ def evaluate_plddt_confound_and_powered_floor(
                 chosen = rng.choice(pool, size=min(take, len(pool)), replace=False)
                 matched_indices.extend(int(i) for i in chosen)
     else:
-        # Nearest-neighbor quantile matching fallback for compact ensembles
-        for bp in base_p[: min(len(base_p), len(div_p))]:
-            order = np.argsort(np.abs(div_p - bp))
-            for cand_i in order:
-                if int(cand_i) not in matched_indices:
-                    matched_indices.append(int(cand_i))
-                    break
+        # Caliper-guarded nearest-neighbor quantile matching on eligible [0.70, 1.00] folds
+        caliper = 0.05
+        div_elig_idx = np.nonzero(div_elig)[0]
+        base_elig_vals = base_p[base_elig]
+        if len(div_elig_idx) > 0 and len(base_elig_vals) > 0:
+            n_targets = min(len(base_elig_vals), len(div_elig_idx))
+            target_quantiles = (
+                np.quantile(base_elig_vals, np.linspace(0.0, 1.0, n_targets))
+                if n_targets > 1
+                else np.asarray([float(np.median(base_elig_vals))], dtype=np.float64)
+            )
+            matched_set: set[int] = set()
+            for bp in target_quantiles:
+                dists = np.abs(div_p[div_elig_idx] - bp)
+                for pos in np.argsort(dists):
+                    if float(dists[pos]) > caliper:
+                        break
+                    cand_i = int(div_elig_idx[pos])
+                    if cand_i not in matched_set:
+                        matched_set.add(cand_i)
+                        matched_indices.append(cand_i)
+                        break
 
     matched_idx_arr = np.asarray(matched_indices, dtype=np.int64)
     unmatched_rate = float(np.mean(div_pass))

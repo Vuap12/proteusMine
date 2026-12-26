@@ -366,3 +366,37 @@ def test_verify_controls_manifest_detects_drift_and_non_hex_hashes(monkeypatch) 
     assert verify_controls_manifest()["valid"] is False
 
 
+def test_plddt_matching_excludes_low_confidence_and_enforces_caliper() -> None:
+    """Verify issue #1: pLDDT matching excludes <0.70 folds, uses shared support, and enforces caliper."""
+    # 1. Disjoint disordered divergent cohort (<0.70) vs high-confidence baseline (0.95)
+    div_low = [{"plddt": 0.50, "passes_cleft": False} for _ in range(22)]
+    base_hi = [{"plddt": 0.95, "passes_cleft": (i % 2 == 0)} for i in range(60)]
+    audit_low = evaluate_plddt_confound_and_powered_floor(div_low, base_hi)
+    res_low = audit_low.matched_plddt_rescreen
+    assert res_low["n_matched"] == 0
+    assert np.isnan(res_low["matched_rate"])
+    assert res_low["depletion_persists_after_plddt_matching"] is False
+
+    # 2. Disjoint >=0.70 cohorts separated beyond caliper (0.72 vs 0.95 > 0.05)
+    div_disjoint = [{"plddt": 0.72, "passes_cleft": False} for _ in range(20)]
+    audit_disjoint = evaluate_plddt_confound_and_powered_floor(div_disjoint, base_hi)
+    res_disjoint = audit_disjoint.matched_plddt_rescreen
+    assert res_disjoint["n_matched"] == 0
+    assert np.isnan(res_disjoint["matched_rate"])
+    assert res_disjoint["depletion_persists_after_plddt_matching"] is False
+
+    # 3. Overlapping support with single baseline outlier in empty top bin [0.95, 1.00]
+    div_ov = [
+        {"plddt": float(val), "passes_cleft": False}
+        for val in np.linspace(0.76, 0.91, 30)
+    ]
+    base_ov = [
+        {"plddt": float(val), "passes_cleft": (i % 2 == 0)}
+        for i, val in enumerate(np.linspace(0.76, 0.91, 59))
+    ]
+    base_ov.append({"plddt": 0.96, "passes_cleft": True})
+    audit_ov = evaluate_plddt_confound_and_powered_floor(div_ov, base_ov)
+    res_ov = audit_ov.matched_plddt_rescreen
+    assert res_ov["n_matched"] >= 4
+    assert res_ov["matched_rate"] == 0.0
+    assert res_ov["depletion_persists_after_plddt_matching"] is True
