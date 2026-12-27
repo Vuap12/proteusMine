@@ -195,13 +195,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 
     report = run_audit(seed=int(args.seed), threshold=float(args.threshold))
     if getattr(args, "json", False):
-        payload = report.to_json()
-        print(payload)
-        if getattr(args, "json_out", ""):
-            with open(args.json_out, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-                if not payload.endswith("\n"):
-                    fh.write("\n")
+        print(report.to_json())
     else:
         print(report.summary_line())
         for k, v in report.metrics.items():
